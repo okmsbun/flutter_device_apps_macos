@@ -516,7 +516,12 @@ final class MacosAppScanner {
     return information as? [String: Any]
   }
 
+  // Workspace icons can share image data, so render one at a time across queues.
+  private static let iconLock = NSLock()
+
   private static func pngIcon(_ url: URL) -> Data? {
+    iconLock.lock()
+    defer { iconLock.unlock() }
     let image = NSWorkspace.shared.icon(forFile: url.path)
     let size = NSSize(width: 64, height: 64)
     guard let bitmap = NSBitmapImageRep(

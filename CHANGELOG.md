@@ -1,3 +1,7 @@
+## 1.1.1
+
+- Fixed requests with `includeSize: true` delaying other calls, such as `getAppIcon()` and `openApp()`, until every bundle size was calculated.
+
 ## 1.1.0
 
 - Added `detectAppTechnologies()` with categorized results. Deprecated `detectAppFrameworks()` and `MacosAppFramework` and kept their original flat results.
