@@ -21,6 +21,8 @@ public class FlutterDeviceAppsMacosPlugin: NSObject, FlutterPlugin {
   private let appsForFile: (URL) -> [URL]
   private let openFile: (URL, URL, @escaping (Error?) -> Void) -> Void
   private let worker = DispatchQueue(label: "flutter_device_apps_macos/scan", qos: .userInitiated)
+  // Measuring bundle sizes can take seconds, so it must not delay other requests.
+  private let sizeWorker = DispatchQueue(label: "flutter_device_apps_macos/size", qos: .userInitiated)
   private let openApplication: (URL, @escaping (Error?) -> Void) -> Void
   private let revealApplication: (URL) -> Void
   private let trashApplication: (URL) throws -> Void
@@ -77,7 +79,9 @@ public class FlutterDeviceAppsMacosPlugin: NSObject, FlutterPlugin {
       case "listApps":
         let options = try AppListOptions(arguments: call.arguments)
         let scan: ([URL]) -> Void = { candidates in
-          self.performQuery(errorCode: "ERR_LIST", result: result) { roots in
+          self.performQuery(
+            errorCode: "ERR_LIST", includesSize: options.includeSize, result: result
+          ) { roots in
             try self.scanner.listApps(
               options: options, additionalRoots: roots, spotlightCandidates: candidates
             ).map(Self.encodeApp)
@@ -132,12 +136,16 @@ public class FlutterDeviceAppsMacosPlugin: NSObject, FlutterPlugin {
         }
       case "getApp":
         let request = try AppLookupRequest(arguments: call.arguments)
-        performQuery(errorCode: "ERR_GET", result: result) { _ in
+        performQuery(
+          errorCode: "ERR_GET", includesSize: request.options.includeSize, result: result
+        ) { _ in
           try self.scanner.getApp(target: request.target, options: request.options).map(Self.encodeApp)
         }
       case "getApps":
         let request = try AppBatchLookupRequest(arguments: call.arguments)
-        performQuery(errorCode: "ERR_GET_APPS", result: result) { _ in
+        performQuery(
+          errorCode: "ERR_GET_APPS", includesSize: request.options.includeSize, result: result
+        ) { _ in
           try self.scanner.getApps(targets: request.targets, options: request.options).map(Self.encodeApp)
         }
       case "getAppIcon":
@@ -253,10 +261,10 @@ public class FlutterDeviceAppsMacosPlugin: NSObject, FlutterPlugin {
   }
 
   private func performQuery(
-    errorCode: String, result: @escaping FlutterResult,
+    errorCode: String, includesSize: Bool = false, result: @escaping FlutterResult,
     operation: @escaping ([URL]) throws -> Any?
   ) {
-    perform(errorCode: errorCode, result: result) {
+    perform(errorCode: errorCode, on: includesSize ? sizeWorker : worker, result: result) {
       let access = self.searchFolders.start()
       defer { access.stop() }
       return try operation(access.urls)
@@ -294,10 +302,10 @@ public class FlutterDeviceAppsMacosPlugin: NSObject, FlutterPlugin {
   }
 
   private func perform(
-    errorCode: String, result: @escaping FlutterResult,
+    errorCode: String, on queue: DispatchQueue? = nil, result: @escaping FlutterResult,
     operation: @escaping () throws -> Any?
   ) {
-    worker.async {
+    (queue ?? worker).async {
       do {
         let response = try operation()
         DispatchQueue.main.async { result(response) }
