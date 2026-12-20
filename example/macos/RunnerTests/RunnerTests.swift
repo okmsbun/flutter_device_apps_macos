@@ -987,6 +987,67 @@ class RunnerTests: XCTestCase {
     XCTAssertTrue(fm.fileExists(atPath: target.path))
   }
 
+  func testSizeRequestsDoNotDelayOtherRequests() throws {
+    let url = try app("Editor.app")
+    let sizeRequests: [(String, [String: Any])] = [
+      ("listApps", ["includeSize": true]),
+      ("getApp", ["appPath": url.path, "includeSize": true]),
+      ("getApps", ["targets": [url.path], "includeSize": true]),
+    ]
+    for (method, arguments) in sizeRequests {
+      let measuring = expectation(description: "\(method) started measuring")
+      let iconReturned = DispatchSemaphore(value: 0)
+      let scanner = MacosAppScanner(
+        searchDirectories: directories, iconProvider: { _ in Data([137, 80, 78, 71]) },
+        sizeProvider: { _ in
+          measuring.fulfill()
+          return iconReturned.wait(timeout: .now() + 3) == .success ? 4096 : nil
+        }
+      )
+      let plugin = FlutterDeviceAppsMacosPlugin(scanner: scanner)
+      var replies = [String]()
+      let sized = expectation(description: "\(method) returned a size")
+      plugin.handle(FlutterMethodCall(methodName: method, arguments: arguments)) { result in
+        let app = (result as? [[String: Any]])?.first ?? result as? [String: Any]
+        XCTAssertEqual(app?["bundleSizeBytes"] as? Int64, 4096, method)
+        replies.append("size")
+        sized.fulfill()
+      }
+      wait(for: [measuring], timeout: 10)
+      let icon = expectation(description: "Icon during \(method)")
+      plugin.handle(FlutterMethodCall(methodName: "getAppIcon", arguments: ["appPath": url.path])) {
+        XCTAssertNotNil($0 as? FlutterStandardTypedData)
+        replies.append("icon")
+        iconReturned.signal()
+        icon.fulfill()
+      }
+      wait(for: [icon, sized], timeout: 10)
+      XCTAssertEqual(replies, ["icon", "size"], method)
+    }
+  }
+
+  func testConcurrentSizeAndIconRequestsReturnCompleteResults() throws {
+    let url = try app("Editor.app")
+    let plugin = FlutterDeviceAppsMacosPlugin(scanner: MacosAppScanner(searchDirectories: directories))
+    for _ in 0..<25 {
+      let sized = expectation(description: "Size and icon")
+      plugin.handle(FlutterMethodCall(methodName: "listApps", arguments: [
+        "includeSize": true, "includeIcons": true,
+      ])) { result in
+        let app = (result as? [[String: Any]])?.first
+        XCTAssertGreaterThan(app?["bundleSizeBytes"] as? Int64 ?? 0, 0)
+        XCTAssertNotNil((app?["iconBytes"] as? FlutterStandardTypedData).flatMap { NSBitmapImageRep(data: $0.data) })
+        sized.fulfill()
+      }
+      let icon = expectation(description: "Icon")
+      plugin.handle(FlutterMethodCall(methodName: "getAppIcon", arguments: ["appPath": url.path])) { result in
+        XCTAssertNotNil((result as? FlutterStandardTypedData).flatMap { NSBitmapImageRep(data: $0.data) })
+        icon.fulfill()
+      }
+    }
+    waitForExpectations(timeout: 30)
+  }
+
   func testIconLookupReturnsPNGWithoutEnumeratingDirectories() throws {
     let url = try app("Editor.app")
     let restricted = DirectoryReadDenyingFileManager(denied: [userApps, systemApps])
